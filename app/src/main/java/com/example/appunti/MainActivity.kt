@@ -45,7 +45,7 @@ fun App() {
     val c = LocalContext.current
     var screen by remember { mutableStateOf("list") }
     var version by remember { mutableIntStateOf(0) }
-    val back = { screen = "list"; version++ }
+    val back: () -> Unit = { screen = "list"; version++ }
     when (screen) {
         "text" -> TextScreen(back)
         "draw" -> DrawScreen(back)
