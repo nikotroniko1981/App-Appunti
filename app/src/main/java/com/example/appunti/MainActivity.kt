@@ -1,0 +1,136 @@
+package com.example.appunti
+
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme { App() } }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun App() {
+    val c = LocalContext.current
+    var screen by remember { mutableStateOf("list") }
+    var version by remember { mutableIntStateOf(0) }
+    val back = { screen = "list"; version++ }
+    when (screen) {
+        "text" -> TextScreen(back)
+        "draw" -> DrawScreen(back)
+        else -> Column(Modifier.fillMaxSize().systemBarsPadding().padding(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { screen = "text" }) { Text("+ Testo") }
+                Button(onClick = { screen = "draw" }) { Text("+ Disegno") }
+            }
+            Text("Tieni premuto su un appunto per eliminarlo", Modifier.padding(vertical = 8.dp))
+            val files = remember(version) { Store.list(c) }
+            LazyVerticalGrid(GridCells.Adaptive(110.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(files) { f ->
+                    val bmp = remember(f) { Store.thumb(f, 300) }
+                    if (bmp != null) Image(
+                        bmp.asImageBitmap(), null,
+                        Modifier.fillMaxWidth().aspectRatio(1f).combinedClickable(onClick = {}, onLongClick = { Store.delete(c, f); version++ })
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TextScreen(onDone: () -> Unit) {
+    val c = LocalContext.current
+    var t by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { if (t.isNotBlank()) Store.save(c, Store.textBitmap(t)); onDone() }) { Text("Salva") }
+            OutlinedButton(onClick = onDone) { Text("Annulla") }
+        }
+        OutlinedTextField(t, { t = it }, Modifier.fillMaxSize().padding(top = 8.dp), placeholder = { Text("Scrivi il tuo appunto...") })
+    }
+}
+
+@Composable
+fun DrawScreen(onDone: () -> Unit) {
+    val c = LocalContext.current
+    val strokes = remember { mutableStateListOf<List<Offset>>() }
+    var cur by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var size by remember { mutableStateOf(IntSize(1, 1)) }
+
+    fun save() {
+        val b = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        val cv = AndroidCanvas(b)
+        cv.drawColor(android.graphics.Color.WHITE)
+        val p = Paint().apply {
+            color = android.graphics.Color.BLACK; style = Paint.Style.STROKE
+            strokeWidth = 6f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; isAntiAlias = true
+        }
+        strokes.forEach { pts ->
+            if (pts.size > 1) {
+                val path = android.graphics.Path().apply {
+                    moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                cv.drawPath(path, p)
+            }
+        }
+        Store.save(c, b)
+    }
+
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { if (strokes.isNotEmpty()) save(); onDone() }) { Text("Salva") }
+            OutlinedButton(onClick = { strokes.clear() }) { Text("Pulisci") }
+            OutlinedButton(onClick = onDone) { Text("Annulla") }
+        }
+        Canvas(
+            Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp).background(Color.White)
+                .onSizeChanged { size = it }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { cur = listOf(it) },
+                        onDrag = { ch, _ -> cur = cur + ch.position },
+                        onDragEnd = { strokes.add(cur); cur = emptyList() }
+                    )
+                }
+        ) {
+            (strokes + listOf(cur)).forEach { pts ->
+                if (pts.size > 1) {
+                    val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+                    drawPath(path, Color.Black, style = Stroke(6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+        }
+    }
+}
