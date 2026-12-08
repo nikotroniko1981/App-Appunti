@@ -17,14 +17,23 @@ object Store {
     fun list(c: Context): List<File> =
         (dir(c).listFiles { f -> f.extension == "png" } ?: emptyArray()).sortedByDescending { it.name }
 
-    fun save(c: Context, bmp: Bitmap) {
-        File(dir(c), "${System.currentTimeMillis()}.png").outputStream().use {
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
+    fun png(c: Context, id: String) = File(dir(c), "$id.png")
+    fun txt(c: Context, id: String) = File(dir(c), "$id.txt")
+    fun readText(c: Context, id: String): String? = txt(c, id).takeIf { it.exists() }?.readText()
+
+    fun save(c: Context, bmp: Bitmap, text: String?, id: String? = null) {
+        val nid = id ?: System.currentTimeMillis().toString()
+        png(c, nid).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (text != null) txt(c, nid).writeText(text)
         refreshWidget(c)
+        Dropbox.syncNote(c, nid)
     }
 
-    fun delete(c: Context, f: File) { f.delete(); refreshWidget(c) }
+    fun delete(c: Context, f: File) {
+        val id = f.nameWithoutExtension
+        f.delete(); txt(c, id).delete()
+        refreshWidget(c)
+    }
 
     private fun refreshWidget(c: Context) {
         val m = AppWidgetManager.getInstance(c)
@@ -33,11 +42,12 @@ object Store {
     }
 
     fun textBitmap(t: String): Bitmap {
-        val b = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
-        val cv = Canvas(b)
-        cv.drawColor(0xFFFFF9C4.toInt())
         val p = TextPaint().apply { color = Color.BLACK; textSize = 44f; isAntiAlias = true }
         val l = StaticLayout.Builder.obtain(t, 0, t.length, p, 540).build()
+        val h = (l.height + 60).coerceIn(600, 4000)
+        val b = Bitmap.createBitmap(600, h, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(b)
+        cv.drawColor(0xFFFFF9C4.toInt())
         cv.translate(30f, 30f)
         l.draw(cv)
         return b
