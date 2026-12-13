@@ -28,6 +28,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -44,10 +47,14 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,8 +64,10 @@ enum class Tool { WRITE, PEN, HIGH, ERASE }
 
 class Ink(val color: Color, val width: Float, val pts: List<Float>)
 
-class Block(val id: Long, val type: String, text: String = "", val file: String = "") {
-    var text by mutableStateOf(text)
+class Block(val id: Long, val type: String, text: String = "", val file: String = "", scale: Float = 1f) {
+    var tfv by mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+    var scale by mutableStateOf(scale)
+    val text: String get() = tfv.text
 }
 
 private var nextBlockId = 1L
@@ -72,7 +81,7 @@ private fun loadDoc(c: Context, id: String, blocks: MutableList<Block>, strokes:
             val a = j.getJSONArray("blocks")
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                blocks.add(Block(newBlockId(), o.getString("t"), o.optString("v"), o.optString("f")))
+                blocks.add(Block(newBlockId(), o.getString("t"), o.optString("v"), o.optString("f"), o.optDouble("s", 1.0).toFloat()))
             }
             val s = j.optJSONArray("ink")
             if (s != null) for (i in 0 until s.length()) {
@@ -90,12 +99,12 @@ private fun loadDoc(c: Context, id: String, blocks: MutableList<Block>, strokes:
             blocks.add(Block(newBlockId(), "i", file = "$id.png"))
         }
     }
-    if (blocks.isEmpty() || blocks.last().type == "i") blocks.add(Block(newBlockId(), "t"))
+    if (blocks.isEmpty() || blocks.last().type != "t") blocks.add(Block(newBlockId(), "t"))
 }
 
 private fun toJson(blocks: List<Block>, strokes: List<Ink>): String {
     val a = JSONArray()
-    blocks.forEach { a.put(JSONObject().put("t", it.type).put("v", it.text).put("f", it.file)) }
+    blocks.forEach { a.put(JSONObject().put("t", it.type).put("v", it.text).put("f", it.file).put("s", it.scale.toDouble())) }
     val s = JSONArray()
     strokes.forEach { k ->
         val p = JSONArray()
@@ -129,7 +138,7 @@ private fun ColorDot(col: Color, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun NoteEditor(id: String?, onDone: () -> Unit) {
     val c = LocalContext.current
@@ -148,18 +157,32 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
     var focusId by remember { mutableLongStateOf(-1L) }
     var live by remember { mutableStateOf<List<Float>>(emptyList()) }
     var photoFile by remember { mutableStateOf<File?>(null) }
+    var kb by remember { mutableIntStateOf(0) }
+    val requesters = remember { HashMap<Long, FocusRequester>() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val layer = rememberGraphicsLayer()
     val scroll = rememberScrollState()
 
     val penColor = if (tool == Tool.HIGH) Color(0x66FFEB3B) else color
     val penWidth = if (tool == Tool.HIGH) 0.04f else 0.005f
 
+    LaunchedEffect(kb) {
+        if (kb > 0) {
+            delay(200)
+            val t = blocks.firstOrNull { it.id == focusId && it.type == "t" } ?: blocks.lastOrNull { it.type == "t" }
+            if (t != null) {
+                try { requesters[t.id]?.requestFocus() } catch (e: Exception) { }
+                keyboard?.show()
+            }
+        }
+    }
+
     fun insertImage(uri: Uri) {
         val bmp = Store.decodeUri(c, uri) ?: return
         val name = System.currentTimeMillis().toString() + ".jpg"
         Store.img(c, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         val idx = blocks.indexOfFirst { it.id == focusId }.let { if (it < 0) blocks.lastIndex else it }
-        blocks.add(idx + 1, Block(newBlockId(), "i", file = name))
+        blocks.add(idx + 1, Block(newBlockId(), "i", file = name, scale = 0.6f))
         blocks.add(idx + 2, Block(newBlockId(), "t"))
     }
 
@@ -192,7 +215,12 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
 
     BackHandler { save() }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(8.dp)) {
+    val groups = mutableListOf<Pair<Block?, MutableList<Block>>>(Pair(null, mutableListOf()))
+    blocks.forEach { b ->
+        if (b.type == "p") groups.add(Pair(b, mutableListOf())) else groups.last().second.add(b)
+    }
+
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(8.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { save() }) { Text("Salva") }
             OutlinedButton(onClick = onDone) { Text("Esci senza salvare") }
@@ -208,11 +236,11 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
-            FilterChip(tool == Tool.WRITE, { tool = Tool.WRITE }, { Text("Scrivi") })
+            FilterChip(tool == Tool.WRITE, { tool = Tool.WRITE; kb++ }, { Text("Scrivi") })
             FilterChip(tool == Tool.PEN, { tool = Tool.PEN }, { Text("Penna") })
             FilterChip(tool == Tool.HIGH, { tool = Tool.HIGH }, { Text("Evidenzia") })
             FilterChip(tool == Tool.ERASE, { tool = Tool.ERASE }, { Text("Gomma") })
-            ColorDot(Color.Black, color == Color.Black) { color = Color.Black; if (tool != Tool.PEN) tool = Tool.PEN }
+            ColorDot(Color.Black, color == Color.Black) { color = Color.Black; tool = Tool.PEN }
             ColorDot(Color(0xFFD32F2F), color == Color(0xFFD32F2F)) { color = Color(0xFFD32F2F); tool = Tool.PEN }
             ColorDot(Color(0xFF1976D2), color == Color(0xFF1976D2)) { color = Color(0xFF1976D2); tool = Tool.PEN }
             ColorDot(Color(0xFF388E3C), color == Color(0xFF388E3C)) { color = Color(0xFF388E3C); tool = Tool.PEN }
@@ -226,12 +254,20 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
             FilledTonalButton(onClick = {
                 gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) { Text("+ Galleria") }
+            FilledTonalButton(onClick = {
+                blocks.add(Block(newBlockId(), "p"))
+                val nb = Block(newBlockId(), "t")
+                blocks.add(nb)
+                focusId = nb.id
+                tool = Tool.WRITE
+                scope.launch { delay(200); scroll.animateScrollTo(scroll.maxValue) }
+            }) { Text("+ Pagina") }
             FilterChip(fingerDraws, { fingerDraws = !fingerDraws }, { Text(if (fingerDraws) "Dito: disegna" else "Dito: scorre") })
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = !(tool != Tool.WRITE && fingerDraws))) {
                 Box(
-                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 500.dp)
+                    Modifier.fillMaxWidth()
                         .drawWithContent {
                             layer.record { this@drawWithContent.drawContent() }
                             drawLayer(layer)
@@ -239,64 +275,84 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
                         .background(Color.White)
                 ) {
                     Column(Modifier.fillMaxWidth()) {
-                        blocks.forEach { b ->
-                            key(b.id) {
-                                if (b.type == "t") {
-                                    BasicTextField(
-                                        value = b.text,
-                                        onValueChange = { b.text = it },
-                                        textStyle = TextStyle(color = Color.Black, fontSize = 18.sp),
-                                        cursorBrush = SolidColor(Color.Black),
-                                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            .onFocusChanged { if (it.isFocused) focusId = b.id },
-                                        decorationBox = { inner ->
-                                            Box {
-                                                if (blocks.size == 1 && b.text.isEmpty()) Text("Scrivi qui...", color = Color.Gray, fontSize = 18.sp)
-                                                inner()
-                                            }
+                        groups.forEachIndexed { gi, g ->
+                            if (gi > 0) {
+                                Box(
+                                    Modifier.fillMaxWidth().height(30.dp).background(Color(0xFFE0E0E0))
+                                        .combinedClickable(onClick = {}, onLongClick = { g.first?.let { blocks.remove(it) } }),
+                                    contentAlignment = androidx.compose.ui.Alignment.Center
+                                ) { Text("Pagina ${gi + 1}  (tieni premuto per eliminare)", color = Color.DarkGray, fontSize = 12.sp) }
+                            }
+                            Column(Modifier.fillMaxWidth().defaultMinSize(minHeight = 520.dp)) {
+                                g.second.forEach { b ->
+                                    key(b.id) {
+                                        if (b.type == "t") {
+                                            val req = requesters.getOrPut(b.id) { FocusRequester() }
+                                            BasicTextField(
+                                                value = b.tfv,
+                                                onValueChange = { b.tfv = it },
+                                                textStyle = TextStyle(color = Color.Black, fontSize = 18.sp),
+                                                cursorBrush = SolidColor(Color.Black),
+                                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    .focusRequester(req)
+                                                    .onFocusChanged { if (it.isFocused) focusId = b.id },
+                                                decorationBox = { inner ->
+                                                    Box {
+                                                        if (blocks.size == 1 && b.text.isEmpty()) Text("Scrivi qui...", color = Color.Gray, fontSize = 18.sp)
+                                                        inner()
+                                                    }
+                                                }
+                                            )
+                                        } else if (b.type == "i") {
+                                            val bmp = remember(b.file) { BitmapFactory.decodeFile(Store.img(c, b.file).path) }
+                                            if (bmp != null) Image(
+                                                bmp.asImageBitmap(), null,
+                                                Modifier.fillMaxWidth(b.scale).combinedClickable(
+                                                    onClick = {
+                                                        b.scale = when {
+                                                            b.scale > 0.8f -> 0.6f
+                                                            b.scale > 0.5f -> 0.35f
+                                                            else -> 1f
+                                                        }
+                                                    },
+                                                    onLongClick = { blocks.remove(b) }
+                                                ),
+                                                contentScale = ContentScale.FillWidth
+                                            )
                                         }
-                                    )
-                                } else {
-                                    val bmp = remember(b.file) { BitmapFactory.decodeFile(Store.img(c, b.file).path) }
-                                    if (bmp != null) Image(
-                                        bmp.asImageBitmap(), null,
-                                        Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { blocks.remove(b) }),
-                                        contentScale = ContentScale.FillWidth
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
-                    Canvas(
-                        Modifier.matchParentSize().pointerInput(tool, color, fingerDraws) {
-                            if (tool == Tool.WRITE) return@pointerInput
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                if (!(fingerDraws || down.type == PointerType.Stylus)) return@awaitEachGesture
-                                down.consume()
-                                val w = size.width.toFloat()
-                                history.add(strokes.toList())
-                                if (history.size > 40) history.removeAt(0)
-                                val pts = mutableListOf(down.position.x / w, down.position.y / w)
-                                if (tool == Tool.ERASE) eraseAt(strokes, pts[0], pts[1]) else live = pts.toList()
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) break
-                                    ch.consume()
-                                    val x = ch.position.x / w
-                                    val y = ch.position.y / w
-                                    if (tool == Tool.ERASE) eraseAt(strokes, x, y) else { pts.add(x); pts.add(y); live = pts.toList() }
-                                }
-                                if (tool != Tool.ERASE) {
-                                    if (pts.size == 2) { pts.add(pts[0]); pts.add(pts[1]) }
-                                    strokes.add(Ink(penColor, penWidth, pts.toList()))
-                                }
-                                live = emptyList()
+                    val drawMod = if (tool == Tool.WRITE) Modifier else Modifier.pointerInput(tool, color, fingerDraws) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!(fingerDraws || down.type == PointerType.Stylus)) return@awaitEachGesture
+                            down.consume()
+                            val w = size.width.toFloat()
+                            history.add(strokes.toList())
+                            if (history.size > 40) history.removeAt(0)
+                            val pts = mutableListOf(down.position.x / w, down.position.y / w)
+                            if (tool == Tool.ERASE) eraseAt(strokes, pts[0], pts[1]) else live = pts.toList()
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                ch.consume()
+                                val x = ch.position.x / w
+                                val y = ch.position.y / w
+                                if (tool == Tool.ERASE) eraseAt(strokes, x, y) else { pts.add(x); pts.add(y); live = pts.toList() }
                             }
+                            if (tool != Tool.ERASE) {
+                                if (pts.size == 2) { pts.add(pts[0]); pts.add(pts[1]) }
+                                strokes.add(Ink(penColor, penWidth, pts.toList()))
+                            }
+                            live = emptyList()
                         }
-                    ) {
+                    }
+                    Canvas(Modifier.matchParentSize().then(drawMod)) {
                         val w = size.width
                         fun line(col: Color, wd: Float, p: List<Float>) {
                             if (p.size < 4) return
