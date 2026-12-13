@@ -2,13 +2,8 @@ package com.example.appunti
 
 import android.Manifest
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -16,14 +11,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -36,20 +28,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,18 +70,8 @@ fun App() {
     val back: () -> Unit = { screen = "list"; editId = null; version++ }
     BackHandler(enabled = screen != "list") { back() }
 
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) Store.decodeUri(c, uri)?.let { Store.save(c, it, null); version++ }
-    }
-    var photoFile by remember { mutableStateOf<File?>(null) }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = photoFile
-        if (ok && f != null) Store.decodeUri(c, Uri.fromFile(f))?.let { Store.save(c, it, null); version++ }
-    }
-
     when (screen) {
-        "text" -> TextScreen(editId, back)
-        "draw" -> DrawScreen(editId, back)
+        "doc" -> NoteEditor(editId, back)
         "audio" -> AudioScreen(editId, back)
         "settings" -> SettingsScreen(back)
         else -> Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
@@ -108,17 +80,8 @@ fun App() {
                 Modifier.padding(vertical = 10.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilledTonalButton(onClick = { editId = null; screen = "text" }) { Text("Testo") }
-                FilledTonalButton(onClick = { editId = null; screen = "draw" }) { Text("Disegno") }
+                FilledTonalButton(onClick = { editId = null; screen = "doc" }) { Text("Nuova nota") }
                 FilledTonalButton(onClick = { editId = null; screen = "audio" }) { Text("Voce") }
-                FilledTonalButton(onClick = {
-                    val f = File(c.cacheDir, "photo.jpg")
-                    photoFile = f
-                    camera.launch(FileProvider.getUriForFile(c, "com.example.appunti.fileprovider", f))
-                }) { Text("Foto") }
-                FilledTonalButton(onClick = {
-                    gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }) { Text("Galleria") }
                 OutlinedButton(onClick = { screen = "settings" }) { Text("Dropbox") }
             }
             Text("Tocca per aprire o modificare, tieni premuto per eliminare", style = MaterialTheme.typography.bodySmall)
@@ -139,86 +102,11 @@ fun App() {
                                 onClick = {
                                     val id = f.nameWithoutExtension
                                     editId = id
-                                    screen = when {
-                                        Store.txt(c, id).exists() -> "text"
-                                        Store.audio(c, id).exists() -> "audio"
-                                        else -> "draw"
-                                    }
+                                    screen = if (Store.audio(c, id).exists()) "audio" else "doc"
                                 },
                                 onLongClick = { Store.delete(c, f); version++ }
                             )
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TextScreen(id: String?, onDone: () -> Unit) {
-    val c = LocalContext.current
-    var t by remember { mutableStateOf(if (id != null) Store.readText(c, id) ?: "" else "") }
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { if (t.isNotBlank()) Store.save(c, Store.textBitmap(t), t, id); onDone() }) { Text("Salva") }
-            OutlinedButton(onClick = onDone) { Text("Annulla") }
-        }
-        OutlinedTextField(t, { t = it }, Modifier.fillMaxSize().padding(top = 8.dp), placeholder = { Text("Scrivi il tuo appunto...") })
-    }
-}
-
-@Composable
-fun DrawScreen(id: String?, onDone: () -> Unit) {
-    val c = LocalContext.current
-    val bg = remember(id) {
-        id?.let { Store.png(c, it) }?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
-    }
-    val strokes = remember { mutableStateListOf<List<Offset>>() }
-    var cur by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var cs by remember { mutableStateOf(IntSize(1, 1)) }
-
-    fun save() {
-        val b = Bitmap.createBitmap(cs.width.coerceAtLeast(1), cs.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        val cv = AndroidCanvas(b)
-        cv.drawColor(android.graphics.Color.WHITE)
-        bg?.let { cv.drawBitmap(it, null, android.graphics.Rect(0, 0, b.width, b.height), null) }
-        val p = Paint().apply {
-            color = android.graphics.Color.BLACK; style = Paint.Style.STROKE
-            strokeWidth = 6f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; isAntiAlias = true
-        }
-        strokes.forEach { pts ->
-            if (pts.size > 1) {
-                val path = android.graphics.Path().apply {
-                    moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }
-                }
-                cv.drawPath(path, p)
-            }
-        }
-        Store.save(c, b, null, id)
-    }
-
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { if (strokes.isNotEmpty()) save(); onDone() }) { Text("Salva") }
-            OutlinedButton(onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) }) { Text("Indietro") }
-            OutlinedButton(onClick = onDone) { Text("Annulla") }
-        }
-        Canvas(
-            Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
-                .onSizeChanged { cs = it }
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { cur = listOf(it) },
-                        onDrag = { ch, _ -> cur = cur + ch.position },
-                        onDragEnd = { strokes.add(cur); cur = emptyList() }
-                    )
-                }
-        ) {
-            bg?.let { drawImage(it.asImageBitmap(), dstSize = IntSize(this.size.width.toInt(), this.size.height.toInt())) }
-            (strokes + listOf(cur)).forEach { pts ->
-                if (pts.size > 1) {
-                    val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
-                    drawPath(path, Color.Black, style = Stroke(6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
         }
@@ -313,6 +201,9 @@ fun SettingsScreen(onDone: () -> Unit) {
         OutlinedTextField(key, { key = it }, label = { Text("App key di Dropbox") }, singleLine = true)
         Button(onClick = { Dropbox.setAppKey(c, key); Dropbox.startLogin(c) }, enabled = key.isNotBlank()) { Text("Collega Dropbox") }
         Button(onClick = { status = "Invio in corso..."; Dropbox.syncAll(c) { m -> status = m } }) { Text("Invia tutti gli appunti a Dropbox") }
-        Text("Ogni appunto salvato viene inviato in automatico (testo anche come .txt, vocali come .m4a).")
+        Text("Ogni appunto salvato viene inviato in automatico: l'immagine della nota, il testo come .txt, i vocali come .m4a.")
+        Text("Li trovi in Dropbox, nella cartella Apps, dentro la cartella con il nome della tua app.")
+        val last = Dropbox.lastResult(c)
+        if (last.isNotEmpty()) Text(last)
     }
 }

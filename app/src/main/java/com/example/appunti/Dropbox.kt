@@ -63,7 +63,7 @@ object Dropbox {
         return JSONObject(s)
     }
 
-    private fun upload(token: String, name: String, data: ByteArray) {
+    private fun upload(token: String, name: String, data: ByteArray): String {
         val con = URL("https://content.dropboxapi.com/2/files/upload").openConnection() as HttpURLConnection
         con.requestMethod = "POST"
         con.doOutput = true
@@ -74,6 +74,7 @@ object Dropbox {
         val ok = con.responseCode in 200..299
         val s = (if (ok) con.inputStream else con.errorStream)?.bufferedReader()?.readText() ?: ""
         if (!ok) throw Exception(s)
+        return JSONObject(s).optString("path_display")
     }
 
     private fun dname(id: String): String {
@@ -81,18 +82,25 @@ object Dropbox {
         return "Appunto " + SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.ITALY).format(Date(d))
     }
 
-    private fun push(c: Context, t: String, id: String) {
+    private fun push(c: Context, t: String, id: String): String {
         val n = dname(id)
-        upload(t, "$n.png", Store.png(c, id).readBytes())
+        val last = upload(t, "$n.png", Store.png(c, id).readBytes())
         val x = Store.txt(c, id)
-        if (x.exists()) upload(t, "$n.txt", x.readBytes())
+        if (x.exists() && x.length() > 0) upload(t, "$n.txt", x.readBytes())
         val a = Store.audio(c, id)
         if (a.exists()) upload(t, "$n.m4a", a.readBytes())
+        return last
     }
+
+    fun lastResult(c: Context): String = prefs(c).getString("last", "") ?: ""
+    private fun setLast(c: Context, s: String) { prefs(c).edit().putString("last", s).apply() }
 
     fun syncNote(c: Context, id: String) {
         if (!connected(c)) return
-        Thread { try { push(c, accessToken(c), id) } catch (e: Exception) { } }.start()
+        Thread {
+            try { setLast(c, "Ultimo invio riuscito: " + push(c, accessToken(c), id)) }
+            catch (e: Exception) { setLast(c, "Ultimo errore: ${e.message}") }
+        }.start()
     }
 
     fun syncAll(c: Context, done: (String) -> Unit) {
@@ -100,8 +108,10 @@ object Dropbox {
         Thread {
             try {
                 val t = accessToken(c)
-                Store.list(c).forEach { push(c, t, it.nameWithoutExtension) }
-                done("Fatto: appunti inviati a Dropbox")
+                var last = ""
+                var n = 0
+                Store.list(c).forEach { last = push(c, t, it.nameWithoutExtension); n++ }
+                done("Fatto: $n appunti inviati. Ultimo file su Dropbox: $last")
             } catch (e: Exception) { done("Errore: ${e.message}") }
         }.start()
     }

@@ -26,6 +26,12 @@ object Store {
 
     fun png(c: Context, id: String) = File(dir(c), "$id.png")
     fun txt(c: Context, id: String) = File(dir(c), "$id.txt")
+    fun json(c: Context, id: String) = File(dir(c), "$id.json")
+    fun img(c: Context, name: String) = File(File(dir(c), "img").apply { mkdirs() }, name)
+    fun saveDoc(c: Context, id: String, json: String, text: String, thumb: Bitmap) {
+        json(c, id).writeText(json)
+        save(c, thumb, text, id)
+    }
     fun audio(c: Context, id: String) = File(dir(c), "$id.m4a")
     fun readText(c: Context, id: String): String? = txt(c, id).takeIf { it.exists() }?.readText()
 
@@ -39,7 +45,14 @@ object Store {
 
     fun delete(c: Context, f: File) {
         val id = f.nameWithoutExtension
-        f.delete(); txt(c, id).delete(); audio(c, id).delete()
+        try {
+            val a = org.json.JSONObject(json(c, id).readText()).getJSONArray("blocks")
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                if (o.optString("t") == "i") img(c, o.optString("f")).delete()
+            }
+        } catch (e: Exception) { }
+        f.delete(); txt(c, id).delete(); audio(c, id).delete(); json(c, id).delete()
         refreshWidget(c)
     }
 
