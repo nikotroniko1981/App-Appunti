@@ -86,6 +86,8 @@ object Dropbox {
         upload(t, "$n.png", Store.png(c, id).readBytes())
         val x = Store.txt(c, id)
         if (x.exists()) upload(t, "$n.txt", x.readBytes())
+        val a = Store.audio(c, id)
+        if (a.exists()) upload(t, "$n.m4a", a.readBytes())
     }
 
     fun syncNote(c: Context, id: String) {

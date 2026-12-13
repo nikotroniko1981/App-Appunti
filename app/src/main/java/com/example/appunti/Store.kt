@@ -7,6 +7,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.media.ExifInterface
+import android.net.Uri
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.File
@@ -19,6 +26,7 @@ object Store {
 
     fun png(c: Context, id: String) = File(dir(c), "$id.png")
     fun txt(c: Context, id: String) = File(dir(c), "$id.txt")
+    fun audio(c: Context, id: String) = File(dir(c), "$id.m4a")
     fun readText(c: Context, id: String): String? = txt(c, id).takeIf { it.exists() }?.readText()
 
     fun save(c: Context, bmp: Bitmap, text: String?, id: String? = null) {
@@ -31,7 +39,7 @@ object Store {
 
     fun delete(c: Context, f: File) {
         val id = f.nameWithoutExtension
-        f.delete(); txt(c, id).delete()
+        f.delete(); txt(c, id).delete(); audio(c, id).delete()
         refreshWidget(c)
     }
 
@@ -57,4 +65,33 @@ object Store {
         val s = max.toFloat() / maxOf(it.width, it.height)
         Bitmap.createScaledBitmap(it, (it.width * s).toInt().coerceAtLeast(1), (it.height * s).toInt().coerceAtLeast(1), true)
     }
+
+    fun audioBitmap(id: String): Bitmap {
+        val b = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(b)
+        cv.drawColor(0xFFBBDEFB.toInt())
+        val p = Paint().apply { isAntiAlias = true; textAlign = Paint.Align.CENTER; color = Color.BLACK }
+        p.textSize = 240f; cv.drawText("\uD83C\uDFA4", 300f, 330f, p)
+        p.textSize = 56f; cv.drawText("Nota vocale", 300f, 450f, p)
+        val d = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.ITALY).format(Date(id.toLongOrNull() ?: 0L))
+        p.textSize = 40f; cv.drawText(d, 300f, 520f, p)
+        return b
+    }
+
+    fun decodeUri(c: Context, uri: Uri, max: Int = 1600): Bitmap? = try {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        c.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+        var s = 1
+        while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= max) s *= 2
+        val o2 = BitmapFactory.Options().apply { inSampleSize = s }
+        val bmp = c.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) }
+        val rot = c.contentResolver.openInputStream(uri)?.use {
+            when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
+            }
+        } ?: 0f
+        if (bmp != null && rot != 0f)
+            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rot) }, true)
+        else bmp
+    } catch (e: Exception) { null }
 }
