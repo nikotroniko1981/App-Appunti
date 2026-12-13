@@ -45,8 +45,13 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -61,6 +66,8 @@ import org.json.JSONObject
 import java.io.File
 
 enum class Tool { WRITE, PEN, HIGH, ERASE }
+
+class Pending(val y0: Float, val img: Long, val txt: Long)
 
 class Ink(val color: Color, val width: Float, val pts: List<Float>)
 
@@ -162,6 +169,18 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val layer = rememberGraphicsLayer()
     val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    val coordsMap = remember { HashMap<Long, LayoutCoordinates>() }
+    val holder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var contentW by remember { mutableIntStateOf(1) }
+    var pending by remember { mutableStateOf<Pending?>(null) }
+    val inkMax = strokes.maxOfOrNull { k ->
+        var m = 0f
+        var i = 1
+        while (i < k.pts.size) { if (k.pts[i] > m) m = k.pts[i]; i += 2 }
+        m
+    } ?: 0f
+    val inkMinH = with(density) { if (inkMax > 0f && contentW > 1) (inkMax * contentW + 160f).toDp() else 0.dp }
 
     val penColor = if (tool == Tool.HIGH) Color(0x66FFEB3B) else color
     val penWidth = if (tool == Tool.HIGH) 0.04f else 0.005f
@@ -177,13 +196,49 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
         }
     }
 
+    LaunchedEffect(pending) {
+        val p = pending
+        if (p != null) {
+            var h = 0
+            for (n in 0 until 40) {
+                val a = coordsMap[p.img]
+                val b = coordsMap[p.txt]
+                if (a != null && b != null && a.isAttached && b.isAttached) { h = a.size.height + b.size.height; break }
+                delay(50)
+            }
+            if (h > 0 && contentW > 1) {
+                val dy = h.toFloat() / contentW
+                val moved = strokes.map { k ->
+                    var sum = 0f
+                    var cnt = 0
+                    var i = 1
+                    while (i < k.pts.size) { sum += k.pts[i]; cnt++; i += 2 }
+                    if (cnt > 0 && sum / cnt > p.y0)
+                        Ink(k.color, k.width, k.pts.mapIndexed { idx, v -> if (idx % 2 == 1) v + dy else v })
+                    else k
+                }
+                strokes.clear()
+                strokes.addAll(moved)
+            }
+            pending = null
+        }
+    }
+
     fun insertImage(uri: Uri) {
         val bmp = Store.decodeUri(c, uri) ?: return
         val name = System.currentTimeMillis().toString() + ".jpg"
         Store.img(c, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         val idx = blocks.indexOfFirst { it.id == focusId }.let { if (it < 0) blocks.lastIndex else it }
-        blocks.add(idx + 1, Block(newBlockId(), "i", file = name, scale = 0.6f))
-        blocks.add(idx + 2, Block(newBlockId(), "t"))
+        val bc = blocks.getOrNull(idx)?.let { coordsMap[it.id] }
+        val cc = holder[0]
+        val y0 = if (bc != null && cc != null && bc.isAttached && cc.isAttached && contentW > 1)
+            cc.localPositionOf(bc, Offset(0f, bc.size.height.toFloat())).y / contentW
+        else null
+        val ib = Block(newBlockId(), "i", file = name, scale = 0.6f)
+        val tb = Block(newBlockId(), "t")
+        blocks.add(idx + 1, ib)
+        blocks.add(idx + 2, tb)
+        pending = if (y0 != null) Pending(y0, ib.id, tb.id) else null
     }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -267,7 +322,9 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = !(tool != Tool.WRITE && fingerDraws))) {
                 Box(
-                    Modifier.fillMaxWidth()
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = inkMinH)
+                        .onGloballyPositioned { holder[0] = it }
+                        .onSizeChanged { contentW = it.width }
                         .drawWithContent {
                             layer.record { this@drawWithContent.drawContent() }
                             drawLayer(layer)
@@ -293,7 +350,7 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
                                                 onValueChange = { b.tfv = it },
                                                 textStyle = TextStyle(color = Color.Black, fontSize = 18.sp),
                                                 cursorBrush = SolidColor(Color.Black),
-                                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                                modifier = Modifier.onGloballyPositioned { coordsMap[b.id] = it }.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                                                     .focusRequester(req)
                                                     .onFocusChanged { if (it.isFocused) focusId = b.id },
@@ -308,7 +365,7 @@ fun NoteEditor(id: String?, onDone: () -> Unit) {
                                             val bmp = remember(b.file) { BitmapFactory.decodeFile(Store.img(c, b.file).path) }
                                             if (bmp != null) Image(
                                                 bmp.asImageBitmap(), null,
-                                                Modifier.fillMaxWidth(b.scale).combinedClickable(
+                                                Modifier.onGloballyPositioned { coordsMap[b.id] = it }.fillMaxWidth(b.scale).combinedClickable(
                                                     onClick = {
                                                         b.scale = when {
                                                             b.scale > 0.8f -> 0.6f
